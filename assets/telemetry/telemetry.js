@@ -95,6 +95,19 @@
   const endpoint = script && script.dataset.endpoint;
   const params = new URLSearchParams(location.search);
   if (!endpoint || !script.dataset.host || location.hostname !== script.dataset.host) return;  // previews, jekyll serve, CI
+
+  // ?ref= is read once (params keeps it), then dropped from the address bar,
+  // so a link copied from there does not credit the channel with visits it
+  // did not bring. Done whether or not anything is measured.
+  const dropRef = safe(() => {
+    if (!params.has('ref')) return;
+    const u = new URL(location.href);
+    u.searchParams.delete('ref');
+    history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+  });
+  if (document.prerendering) document.addEventListener('prerenderingchange', dropRef, { once: true });
+  else dropRef();
+
   if (signalled || stored.get() || navigator.webdriver) return;
   if (params.has('pf-t')) return;   // review links that set the film's clock
 
@@ -133,11 +146,13 @@
     const r = document.referrer;
     if (!r) return 'direct';
     if (/^android-app:\/\/com\.linkedin\.android/.test(r)) return 'linkedin';
+    if (/^android-app:\/\/[^/]*brella/.test(r)) return 'brella';
     let h;
     try { h = new URL(r).hostname.toLowerCase(); } catch (e) { return 'other'; }
     const is = re => re.test(h);
     if (h === location.hostname) return 'internal';
     if (is(/(^|\.)zebramed\.bio$/)) return 'zebramed';
+    if (is(/(^|\.)brella\.io$/)) return 'brella';   // the event networking app
     if (is(/(^|\.)(chatgpt\.com|chat\.openai\.com|perplexity\.ai|claude\.ai|gemini\.google\.com|copilot\.microsoft\.com)$/)) return 'ai';
     if (is(/^(mail\.google\.com|outlook\.(live|office|office365)\.com|mail\.yahoo\.com|mail\.proton\.me)$|^(web)?mail\./)) return 'webmail';
     if (is(/(^|\.)(linkedin\.com|lnkd\.in)$/)) return 'linkedin';
@@ -146,6 +161,30 @@
     return 'other';
   };
   const ref = () => { const v = (params.get('ref') || '').toLowerCase(); return /^[a-z0-9-]{1,32}$/.test(v) ? v : ''; };
+  // Browser and system names, never versions. Order matters: most browsers
+  // also name Chrome or Safari, and Android also names Linux.
+  const browser = () => {
+    const u = navigator.userAgent;
+    if (/LinkedInApp/.test(u)) return 'linkedin';   // LinkedIn's in-app browser
+    if (/\bEdg(e|A|iOS)?\//.test(u)) return 'edge';
+    if (/\b(OPR|OPT)\/|Opera/.test(u)) return 'opera';
+    if (/SamsungBrowser\//.test(u)) return 'samsung';
+    if (/\b(Firefox|FxiOS)\//.test(u)) return 'firefox';
+    if (/\b(Chrome|CriOS|Chromium)\//.test(u)) return 'chrome';
+    if (/\bVersion\/.*Safari\//.test(u)) return 'safari';
+    return 'other';
+  };
+  const system = () => {
+    const u = navigator.userAgent;
+    // iPads ask for the desktop site, so they say Macintosh; touch gives them away.
+    if (/iPhone|iPad|iPod/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/Android/.test(u)) return 'android';
+    if (/CrOS/.test(u)) return 'chromeos';
+    if (/Windows/.test(u)) return 'windows';
+    if (/Macintosh/.test(u)) return 'macos';
+    if (/Linux|X11/.test(u)) return 'linux';
+    return 'other';
+  };
   const sectionName = s => s.id || s.classList[s.classList.length - 1] || 'section';
   const place = el => {
     if (el.closest('header')) return 'header';
@@ -342,7 +381,7 @@
 
   const pageView = () => {
     const a = { path: cleanPath(location.pathname), from: from(), vw: innerWidth < 720 ? 's' : innerWidth < 1240 ? 'm' : 'l',
-      motion: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full' };
+      motion: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full', browser: browser(), os: system() };
     const r = ref();
     if (r) a.ref = r;
     return { n: 'page.view', a };
